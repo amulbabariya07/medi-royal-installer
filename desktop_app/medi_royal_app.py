@@ -1,4 +1,6 @@
+import base64
 import html
+import json
 import os
 import sys
 import threading
@@ -13,6 +15,77 @@ def get_app_dir():
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.abspath(__file__))
+
+
+def get_app_branding(app_dir):
+    """Load custom desktop app name, icon path, and logo data URI from app_config.json."""
+    branding = {
+        "app_name": "Medi Royal ERP",
+        "icon_path": os.path.join(app_dir, "app_icon.ico"),
+        "logo_path": os.path.join(app_dir, "app_logo.png"),
+        "logo_data_uri": "",
+    }
+    config_path = os.path.join(app_dir, "app_config.json")
+    if os.path.exists(config_path):
+        try:
+            with open(config_path, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                name = str(data.get("app_name") or "").strip()
+                if name:
+                    branding["app_name"] = name
+                for key in ("icon_path", "logo_path"):
+                    val = str(data.get(key) or "").strip()
+                    if val:
+                        branding[key] = val if os.path.isabs(val) else os.path.join(app_dir, val)
+        except Exception:
+            pass
+
+    logo_path = branding["logo_path"]
+    if os.path.exists(logo_path):
+        try:
+            ext = os.path.splitext(logo_path)[1].lower().lstrip(".")
+            mime = "image/jpeg" if ext in ("jpg", "jpeg") else ("image/x-icon" if ext == "ico" else "image/png")
+            with open(logo_path, "rb") as f:
+                b64 = base64.b64encode(f.read()).decode("ascii")
+            branding["logo_data_uri"] = f"data:{mime};base64,{b64}"
+        except Exception:
+            pass
+    return branding
+
+
+def apply_window_icon(window, icon_path, logo_path):
+    """Apply the configured custom icon onto the WinForms window titlebar and taskbar."""
+    native = getattr(window, "native", None)
+    if not native:
+        return
+    try:
+        import clr
+        clr.AddReference("System")
+        clr.AddReference("System.Drawing")
+        from System import Action
+        from System.Drawing import Bitmap, Icon
+
+        def _set_icon():
+            if os.path.exists(icon_path):
+                try:
+                    native.Icon = Icon(icon_path)
+                    return
+                except Exception:
+                    pass
+            if os.path.exists(logo_path):
+                bmp = Bitmap(logo_path)
+                try:
+                    native.Icon = Icon.FromHandle(bmp.GetHicon())
+                finally:
+                    bmp.Dispose()
+
+        if getattr(native, "InvokeRequired", False):
+            native.Invoke(Action(_set_icon))
+        else:
+            _set_icon()
+    except Exception:
+        pass
 
 
 def get_server_url(app_dir):
@@ -49,13 +122,19 @@ def is_server_ready(url, timeout=2.0):
             return False
 
 
-def loading_html(server_url):
+def loading_html(server_url, app_name, logo_data_uri):
     safe_url = html.escape(server_url)
+    safe_name = html.escape(app_name)
+    logo_block = (
+        f'<img src="{logo_data_uri}" alt="{safe_name}" class="app-logo">'
+        if logo_data_uri
+        else ""
+    )
     return f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>Medi Royal ERP</title>
+<title>{safe_name}</title>
 <style>
   body {{
     margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
@@ -64,6 +143,10 @@ def loading_html(server_url):
   .card {{
     text-align: center; padding: 36px 44px; border-radius: 14px;
     background: #1e293b; box-shadow: 0 20px 50px rgba(0,0,0,0.45); max-width: 460px;
+  }}
+  .app-logo {{
+    width: 76px; height: 76px; object-fit: contain; display: block;
+    margin: 0 auto 14px; border-radius: 12px;
   }}
   h1 {{ margin: 0 0 10px; font-size: 24px; color: #38bdf8; }}
   p {{ margin: 8px 0; color: #cbd5e1; font-size: 14px; line-height: 1.5; }}
@@ -82,9 +165,10 @@ def loading_html(server_url):
 </head>
 <body>
   <div class="card">
-    <h1>Medi Royal ERP</h1>
+    {logo_block}
+    <h1>{safe_name}</h1>
     <div id="spinner" class="spinner"></div>
-    <p id="status">Connecting to Medi Royal Server...</p>
+    <p id="status">Connecting to {safe_name} Server...</p>
     <p><code>{safe_url}</code></p>
     <p id="hint" style="display:none; color:#fca5a5;">
       Server is not responding. Ensure Main Server PC / MediRoyalOdoo service is running, or check <code>server_url.txt</code>.
@@ -107,31 +191,41 @@ def loading_html(server_url):
 </html>"""
 
 
+def create_branded_window(branding, url=None, html_body=None):
+    """Create the PyWebView window with configured title and runtime taskbar/titlebar icon."""
+    window = webview.create_window(
+        title=branding["app_name"],
+        url=url,
+        html=html_body,
+        maximized=True,
+        confirm_close=True,
+        text_select=True,
+    )
+
+    def _on_shown(*_args):
+        apply_window_icon(window, branding["icon_path"], branding["logo_path"])
+
+    window.events.shown += _on_shown
+    return window
+
+
 def main():
     app_dir = get_app_dir()
     server_url = get_server_url(app_dir)
+    branding = get_app_branding(app_dir)
     cache_dir = os.path.join(app_dir, "webview_cache")
     os.makedirs(cache_dir, exist_ok=True)
 
     webview.settings["ALLOW_DOWNLOADS"] = True
 
     if is_server_ready(server_url, timeout=1.5):
-        window = webview.create_window(
-            title="Medi Royal ERP",
-            url=server_url,
-            maximized=True,
-            confirm_close=True,
-            text_select=True,
-        )
+        create_branded_window(branding, url=server_url)
         webview.start(gui="edgechromium", private_mode=False, storage_path=cache_dir)
         return
 
-    window = webview.create_window(
-        title="Medi Royal ERP",
-        html=loading_html(server_url),
-        maximized=True,
-        confirm_close=True,
-        text_select=True,
+    window = create_branded_window(
+        branding,
+        html_body=loading_html(server_url, branding["app_name"], branding["logo_data_uri"]),
     )
 
     def wait_and_load():

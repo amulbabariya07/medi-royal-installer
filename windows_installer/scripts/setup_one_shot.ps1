@@ -2,7 +2,9 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$AppDir,
     [string]$LanMode = "static",
-    [string]$RepoToken = ""
+    [string]$RepoToken = "",
+    [string]$AppName = "",
+    [string]$LogoPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -148,6 +150,35 @@ try {
     Write-Host "  Odoo Repo     : $OdooRepoUrl ($OdooBranch)" -ForegroundColor White
     Write-Host "  ERP Repo      : $MediRoyalRepoUrl ($MediRoyalBranch)" -ForegroundColor White
     Write-Host "========================================================================" -ForegroundColor Cyan
+
+    $CleanToken = if ($RepoToken) { $RepoToken.Trim() } else { "" }
+    $RepoToken = $null
+    while (-not $CleanToken) {
+        if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) {
+            throw "GitHub Access Token (-RepoToken) is required to install Medi Royal ERP."
+        }
+        try {
+            $secTok = Read-Host "  Enter GitHub Token for medi-royal-erp (Required)" -AsSecureString
+        } catch {
+            throw "GitHub Access Token is required to install Medi Royal ERP."
+        }
+        if ($secTok -and $secTok.Length -gt 0) {
+            $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secTok)
+            try {
+                $CleanToken = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr).Trim()
+            } finally {
+                [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+            }
+        }
+        if (-not $CleanToken) {
+            Write-Host "  [ERROR] GitHub Access Token is required and cannot be empty." -ForegroundColor Red
+        }
+    }
+
+    $BrandingScript = Join-Path $PSScriptRoot "apply_app_branding.ps1"
+    if (Test-Path $BrandingScript) {
+        & $BrandingScript -AppDir $AppDir -AppName $AppName -LogoPath $LogoPath
+    }
 
     Run-TimedStep 1 12 "Clean Reset (Stopping old services/processes & deleting old setup)" {
         foreach ($svc in @("MediRoyalOdoo", "MediRoyalPGSQL")) {
@@ -420,32 +451,17 @@ import site
         & $GitExe clone --progress --depth 1 --branch $OdooBranch --single-branch $OdooRepoUrl "$OdooDir"
         if ($LASTEXITCODE -ne 0) { throw "Git clone of Odoo 19.0 failed." }
 
-        $CleanToken = if ($RepoToken) { $RepoToken.Trim() } else { "" }
         if (-not $CleanToken) {
-            try {
-                $secTok = Read-Host "  Enter GitHub Token for medi-royal-erp (leave empty if public)" -AsSecureString
-                if ($secTok -and $secTok.Length -gt 0) {
-                    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secTok)
-                    try {
-                        $CleanToken = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr).Trim()
-                    } finally {
-                        [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
-                    }
-                }
-            } catch {}
+            throw "GitHub Access Token is required to clone medi-royal-erp."
         }
 
         Write-Host "  Cloning Medi Royal ERP ($MediRoyalBranch)..."
         $env:GIT_TERMINAL_PROMPT = "0"
-        if ($CleanToken) {
-            $rawAuth = [System.Text.Encoding]::UTF8.GetBytes("x-access-token:$CleanToken")
-            $b64Auth = [Convert]::ToBase64String($rawAuth)
-            $CleanToken = $null
-            & $GitExe -c "http.https://github.com/.extraheader=Authorization: basic $b64Auth" clone --progress --depth 1 --branch $MediRoyalBranch --single-branch $MediRoyalRepoUrl "$AddonsDir"
-            $b64Auth = $null
-        } else {
-            & $GitExe clone --progress --depth 1 --branch $MediRoyalBranch --single-branch $MediRoyalRepoUrl "$AddonsDir"
-        }
+        $rawAuth = [System.Text.Encoding]::UTF8.GetBytes("x-access-token:$CleanToken")
+        $b64Auth = [Convert]::ToBase64String($rawAuth)
+        $CleanToken = $null
+        & $GitExe -c "http.https://github.com/.extraheader=Authorization: basic $b64Auth" clone --progress --depth 1 --branch $MediRoyalBranch --single-branch $MediRoyalRepoUrl "$AddonsDir"
+        $b64Auth = $null
         if ($LASTEXITCODE -ne 0) { throw "Git clone of Medi Royal ERP failed (verify GitHub token for private repo)." }
     }
 

@@ -3,11 +3,18 @@ param(
     [string]$AppDir,
     [Parameter(Mandatory = $true)]
     [string]$ServerIp,
-    [string]$ClientStaticIp = ""
+    [string]$ClientStaticIp = "",
+    [string]$AppName = "",
+    [string]$LogoPath = ""
 )
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$BrandingScript = Join-Path $PSScriptRoot "apply_app_branding.ps1"
+if (Test-Path $BrandingScript) {
+    & $BrandingScript -AppDir $AppDir -AppName $AppName -LogoPath $LogoPath
+}
 
 $DesktopUrlFile = Join-Path $AppDir "desktop_app\server_url.txt"
 
